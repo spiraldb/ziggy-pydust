@@ -25,8 +25,8 @@ pub fn Attributes(comptime root: type, comptime definition: type) type {
     return struct {
         const attr_count = blk: {
             var cnt = 0;
-            for (@typeInfo(definition).@"struct".decls) |decl| {
-                const value = @field(definition, decl.name);
+            for (@typeInfo(definition).@"struct".decl_names) |decl_name| {
+                const value = @field(definition, decl_name);
 
                 if (State.findDefinition(root, value)) |def| {
                     if (def.type == .class) {
@@ -40,18 +40,18 @@ pub fn Attributes(comptime root: type, comptime definition: type) type {
         pub const attributes: [attr_count]Attribute(root) = blk: {
             var attrs: [attr_count]Attribute(root) = undefined;
             var idx = 0;
-            for (@typeInfo(definition).@"struct".decls) |decl| {
-                const value = @field(definition, decl.name);
+            for (@typeInfo(definition).@"struct".decl_names) |decl_name| {
+                const value = @field(definition, decl_name);
 
                 if (State.findDefinition(root, value)) |def| {
                     if (def.type == .class) {
                         const Closure = struct {
                             pub fn init(module: py.PyModule(root)) !py.PyObject {
-                                const typedef = Type(root, decl.name ++ "", def.definition);
+                                const typedef = Type(root, decl_name ++ "", def.definition);
                                 return try typedef.init(module);
                             }
                         };
-                        attrs[idx] = .{ .name = decl.name ++ "", .ctor = Closure.init };
+                        attrs[idx] = .{ .name = decl_name ++ "", .ctor = Closure.init };
                         idx += 1;
                     }
                 }

@@ -127,17 +127,17 @@ pub fn parseSignature(comptime root: type, comptime name: []const u8, comptime f
         .name = name,
     };
 
-    switch (func.params.len) {
+    switch (func.param_types.len) {
         2 => {
-            sig.selfParam = func.params[0].type.?;
-            sig.argsParam = func.params[1].type.?;
+            sig.selfParam = func.param_types[0].?;
+            sig.argsParam = func.param_types[1].?;
         },
         1 => {
-            const param = func.params[0];
+            const param = func.param_types[0].?;
             if (isSelfArg(param, SelfTypes)) {
-                sig.selfParam = param.type.?;
+                sig.selfParam = param;
             } else {
-                sig.argsParam = param.type.?;
+                sig.argsParam = param;
                 checkArgsParam(sig.argsParam.?);
             }
         },
@@ -158,8 +158,9 @@ pub fn parseSignature(comptime root: type, comptime name: []const u8, comptime f
 
 pub fn argCount(comptime ArgsParam: type) usize {
     var n: usize = 0;
-    inline for (@typeInfo(ArgsParam).@"struct".fields) |field| {
-        if (field.type != py.Args() and field.type != py.Kwargs() and field.defaultValue() == null) {
+    const s = @typeInfo(ArgsParam).@"struct";
+    inline for (s.field_types, s.field_attrs) |FT, attrs| {
+        if (FT != py.Args() and FT != py.Kwargs() and attrs.defaultValue(FT) == null) {
             n += 1;
         }
     }
@@ -168,8 +169,9 @@ pub fn argCount(comptime ArgsParam: type) usize {
 
 pub fn kwargCount(comptime ArgsParam: type) usize {
     var n: usize = 0;
-    inline for (@typeInfo(ArgsParam).@"struct".fields) |field| {
-        if (field.type != py.Args() and field.type != py.Kwargs() and field.defaultValue() != null) {
+    const s = @typeInfo(ArgsParam).@"struct";
+    inline for (s.field_types, s.field_attrs) |FT, attrs| {
+        if (FT != py.Args() and FT != py.Kwargs() and attrs.defaultValue(FT) != null) {
             n += 1;
         }
     }
@@ -177,9 +179,8 @@ pub fn kwargCount(comptime ArgsParam: type) usize {
 }
 
 pub fn varArgsIdx(comptime ArgsParam: type) ?usize {
-    const info = @typeInfo(ArgsParam).@"struct";
-    for (info.fields, 0..) |field, i| {
-        if (field.type == py.Args()) {
+    for (@typeInfo(ArgsParam).@"struct".field_types, 0..) |FT, i| {
+        if (FT == py.Args()) {
             return i;
         }
     }
@@ -187,9 +188,8 @@ pub fn varArgsIdx(comptime ArgsParam: type) ?usize {
 }
 
 pub fn varKwargsIdx(comptime ArgsParam: type) ?usize {
-    const info = @typeInfo(ArgsParam).@"struct";
-    for (info.fields, 0..) |field, i| {
-        if (field.type == py.Kwargs()) {
+    for (@typeInfo(ArgsParam).@"struct".field_types, 0..) |FT, i| {
+        if (FT == py.Kwargs()) {
             return i;
         }
     }
@@ -207,9 +207,9 @@ fn isReserved(comptime name: []const u8) bool {
 }
 
 /// Check whether the first parameter of the function is one of the valid "self" types.
-fn isSelfArg(comptime param: Type.Fn.Param, comptime SelfTypes: []const type) bool {
+fn isSelfArg(comptime param: ?type, comptime SelfTypes: []const type) bool {
     for (SelfTypes) |SelfType| {
-        if (param.type.? == SelfType) {
+        if (param.? == SelfType) {
             return true;
         }
     }
@@ -222,10 +222,10 @@ fn checkArgsParam(comptime Args: type) void {
         @compileError("Pydust args must be defined as a struct");
     }
 
-    const fields = typeInfo.@"struct".fields;
+    const s = typeInfo.@"struct";
     var kwargs = false;
-    for (fields) |field| {
-        if (field.defaultValue() != null) {
+    for (s.field_types, s.field_attrs) |FT, attrs| {
+        if (attrs.defaultValue(FT) != null) {
             kwargs = true;
         } else {
             if (kwargs) {
@@ -345,16 +345,16 @@ pub fn unwrapArgs(comptime root: type, comptime Args: type, pyargs: py.Args(), p
 
     const s = @typeInfo(Args).@"struct";
     var argIdx: usize = 0;
-    inline for (s.fields) |field| {
-        if (field.defaultValue()) |def_value| {
+    inline for (s.field_names, s.field_types, s.field_attrs) |name, FT, attrs| {
+        if (attrs.defaultValue(FT)) |def_value| {
             // We have a kwarg.
-            if (kwargs.fetchRemove(field.name)) |entry| {
-                @field(args, field.name) = try py.as(root, field.type, entry.value);
+            if (kwargs.fetchRemove(name)) |entry| {
+                @field(args, name) = try py.as(root, FT, entry.value);
             } else {
                 // Use the default value
-                @field(args, field.name) = def_value;
+                @field(args, name) = def_value;
             }
-        } else if (field.type != py.Args() and field.type != py.Kwargs()) {
+        } else if (FT != py.Args() and FT != py.Kwargs()) {
             // Otherwise, we have a regular argument.
             if (argIdx >= pyargs.len) {
                 return py.TypeError(root).raiseFmt("Expected {d} arg{s}", .{
@@ -363,7 +363,7 @@ pub fn unwrapArgs(comptime root: type, comptime Args: type, pyargs: py.Args(), p
             }
             const value = pyargs[argIdx];
             argIdx += 1;
-            @field(args, field.name) = try py.as(root, field.type, value);
+            @field(args, name) = try py.as(root, FT, value);
         }
     }
 
@@ -372,7 +372,7 @@ pub fn unwrapArgs(comptime root: type, comptime Args: type, pyargs: py.Args(), p
         return py.TypeError(root).raiseFmt("Too many args, expected {d}", .{argCount(Args)});
     }
     if (comptime varArgsIdx(Args)) |idx| {
-        @field(args, s.fields[idx].name) = pyargs[argIdx..];
+        @field(args, s.field_names[idx]) = pyargs[argIdx..];
     }
 
     if (kwargs.count() > 0 and comptime varKwargsIdx(Args) == null) {
@@ -380,7 +380,7 @@ pub fn unwrapArgs(comptime root: type, comptime Args: type, pyargs: py.Args(), p
         return py.TypeError(root).raiseFmt("Unexpected kwarg '{s}'", .{iterator.next().?.*});
     }
     if (comptime varKwargsIdx(Args)) |idx| {
-        @field(args, s.fields[idx].name) = kwargs;
+        @field(args, s.field_names[idx]) = kwargs;
     }
 
     return args;
@@ -392,12 +392,12 @@ pub fn Methods(comptime root: type, comptime definition: type) type {
     return struct {
         const methodCount = b: {
             var mc: u32 = 0;
-            for (@typeInfo(definition).@"struct".decls) |decl| {
+            for (@typeInfo(definition).@"struct".decl_names) |decl| {
                 // TODO: FIXME
-                const value = @field(definition, decl.name);
+                const value = @field(definition, decl);
                 const typeInfo = @typeInfo(@TypeOf(value));
 
-                if (typeInfo != .@"fn" or isReserved(decl.name)) { // or State.isPrivate(root, &value)) {
+                if (typeInfo != .@"fn" or isReserved(decl)) { // or State.isPrivate(root, &value)) {
                     continue;
                 }
                 mc += 1;
@@ -410,17 +410,17 @@ pub fn Methods(comptime root: type, comptime definition: type) type {
 
             var idx: u32 = 0;
             @setEvalBranchQuota(10000);
-            for (@typeInfo(definition).@"struct".decls) |decl| {
-                const value = @field(definition, decl.name);
+            for (@typeInfo(definition).@"struct".decl_names) |decl| {
+                const value = @field(definition, decl);
                 const typeInfo = @typeInfo(@TypeOf(value));
 
                 // For now, we skip non-function declarations.
                 // TODO: FIXME
-                if (typeInfo != .@"fn" or isReserved(decl.name)) { // or State.isPrivate(root, &value)) {
+                if (typeInfo != .@"fn" or isReserved(decl)) { // or State.isPrivate(root, &value)) {
                     continue;
                 }
 
-                const sig = parseSignature(root, decl.name, typeInfo.@"fn", &.{ py.PyObject, *definition, *const definition });
+                const sig = parseSignature(root, decl, typeInfo.@"fn", &.{ py.PyObject, *definition, *const definition });
                 defs[idx] = wrap(root, definition, value, sig, 0).aspy();
                 idx += 1;
             }
@@ -444,8 +444,8 @@ pub fn textSignature(comptime root: type, comptime sig: Signature(root)) [sigSiz
 }
 
 fn writeTextSig(name: []const u8, args: []const []const u8, buffer: [:0]u8) !void {
-    var buf = std.io.fixedBufferStream(buffer);
-    const writer = buf.writer();
+    var buf: std.Io.Writer = .fixed(buffer);
+    const writer = &buf;
     try writer.writeAll(name);
     try writer.writeByte('(');
     for (args, 0..) |arg, i| {
@@ -491,12 +491,12 @@ fn sigArgs(comptime root: type, comptime sig: Signature(root)) []const []const u
         }
 
         if (sig.argsParam) |Args| {
-            const fields = @typeInfo(Args).@"struct".fields;
+            const s = @typeInfo(Args).@"struct";
 
             var inKwargs = false;
             var inVarargs = false;
-            for (fields) |field| {
-                if (field.defaultValue()) |def| {
+            for (s.field_names, s.field_types, s.field_attrs) |name, FT, attrs| {
+                if (attrs.defaultValue(FT)) |def| {
                     // We have a kwarg
                     if (!inKwargs) {
                         inKwargs = true;
@@ -506,15 +506,15 @@ fn sigArgs(comptime root: type, comptime sig: Signature(root)) []const []const u
                         sigargs.appendAssumeCapacity("*");
                     }
 
-                    sigargs.appendAssumeCapacity(std.fmt.comptimePrint("{s}={s}", .{ field.name, valueToStr(field.type, &def) }));
-                } else if (field.type == py.Args()) {
+                    sigargs.appendAssumeCapacity(std.fmt.comptimePrint("{s}={s}", .{ name, valueToStr(FT, &def) }));
+                } else if (FT == py.Args()) {
                     if (!inVarargs) {
                         inVarargs = true;
                         // Marker for end of positional only args
                         sigargs.appendAssumeCapacity("/");
                     }
-                    sigargs.appendAssumeCapacity(std.fmt.comptimePrint("*{s}", .{field.name}));
-                } else if (field.type == py.Kwargs()) {
+                    sigargs.appendAssumeCapacity(std.fmt.comptimePrint("*{s}", .{name}));
+                } else if (FT == py.Kwargs()) {
                     if (!inKwargs) {
                         inKwargs = true;
                         if (!inVarargs) {
@@ -524,10 +524,10 @@ fn sigArgs(comptime root: type, comptime sig: Signature(root)) []const []const u
                         // Note: we don't mark the start of keyword only args since that's implied by **.
                         // See https://bugs.python.org/issue2613
                     }
-                    sigargs.appendAssumeCapacity(std.fmt.comptimePrint("**{s}", .{field.name}));
+                    sigargs.appendAssumeCapacity(std.fmt.comptimePrint("**{s}", .{name}));
                 } else {
                     // We have an arg
-                    sigargs.appendAssumeCapacity(field.name);
+                    sigargs.appendAssumeCapacity(name);
                 }
             }
 

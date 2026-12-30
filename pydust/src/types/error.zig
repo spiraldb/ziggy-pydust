@@ -254,7 +254,7 @@ fn PyExc(comptime root: type, comptime name: [:0]const u8) type {
         /// In debug mode, augment the Python traceback to include Zig stack frames.
         /// Warning: hackery ahead!
         fn augmentTraceback() PyError!void {
-            if (builtin.mode == .Debug) {
+            if (builtin.mode == .debug) {
                 // First of all, grab the current Python exception
                 var ptype: ?*ffi.PyObject = undefined;
                 var pvalue: ?*ffi.PyObject = undefined;
@@ -263,26 +263,28 @@ fn PyExc(comptime root: type, comptime name: [:0]const u8) type {
 
                 // Capture at most 32 stack frames above us.
                 var addresses: [32]usize = undefined;
-                var st: std.builtin.StackTrace = .{
-                    .index = 0,
-                    .instruction_addresses = &addresses,
-                };
-                std.debug.captureStackTrace(@returnAddress(), &st);
+                const st = std.debug.captureCurrentStackTrace(.{ .first_address = @returnAddress() }, &addresses);
 
                 const debugInfo = std.debug.getSelfDebugInfo() catch return;
 
                 // Skip the first frame (this function) and the last frame (the trampoline entrypoint)
-                for (0..st.index) |idx| {
+                for (st.return_addresses) |return_address| {
                     // std.debug.writeStackTrace subtracts 1 from the address - not sure why, but it gives accurate frames.
-                    if (st.instruction_addresses[idx] == 0) {
+                    if (return_address == 0) {
                         continue; // Skip empty addresses
                     }
-                    const address = st.instruction_addresses[idx] - 1;
+                    const address = return_address - 1;
 
                     // If we can't find info for the stack frame, then we skip this frame..
-                    const module = debugInfo.getModuleForAddress(address) catch continue;
-                    const symbol_info: std.debug.Symbol = module.getSymbolAtAddress(debugInfo.allocator, address) catch continue;
+                    var arena = std.heap.ArenaAllocator.init(py.allocator);
+                    defer arena.deinit();
+                    var symbols: std.ArrayList(std.debug.Symbol) = .empty;
+                    debugInfo.getSymbols(std.Options.debug_io, arena.allocator(), arena.allocator(), address, false, &symbols) catch continue;
+                    if (symbols.items.len == 0) continue;
+                    const symbol_info = symbols.items[0];
                     const line_info = symbol_info.source_location orelse continue;
+                    const symbol_name = symbol_info.name orelse continue;
+                    const compile_unit_name = symbol_info.compile_unit_name orelse continue;
 
                     // We also want to skip any Pydust internal frames, e.g. the function trampoline and also this current function!
                     if (std.mem.indexOf(u8, line_info.file_name, "/pydust/src/")) |_| {
@@ -302,16 +304,16 @@ fn PyExc(comptime root: type, comptime name: [:0]const u8) type {
                     const code = try std.fmt.allocPrintSentinel(
                         py.allocator,
                         "{s}def {s}():\n    1/0\n",
-                        .{ newlines, symbol_info.name },
+                        .{ newlines, symbol_name },
                         0,
                     );
                     defer py.allocator.free(code);
 
                     // Import the compiled code as a module and invoke the failing function
-                    const fake_module = try py.PyModule(root).fromCode(code, line_info.file_name, symbol_info.compile_unit_name);
+                    const fake_module = try py.PyModule(root).fromCode(code, line_info.file_name, compile_unit_name);
                     defer fake_module.obj.decref();
 
-                    _ = fake_module.call(void, symbol_info.name, .{}, .{}) catch null;
+                    _ = fake_module.call(void, symbol_name, .{}, .{}) catch null;
 
                     // Grab our forced exception info.
                     // We can ignore qtype and qvalue, we just want to get the traceback object.

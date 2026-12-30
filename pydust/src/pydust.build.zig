@@ -64,6 +64,7 @@ pub const PydustStep = struct {
     python_library_dir: []const u8,
 
     pub fn add(b: *std.Build, options: PydustOptions) *PydustStep {
+        build_io = b.graph.io;
         const test_build_step = b.step("pydust-test-build", "Build Pydust test runners");
         const generate_stubs = b.step("generate-stubs", "Generate pyi stubs for the compiled binary");
         const check_stubs = b.option(bool, "check-stubs", "Check that existing stubs are up to date instead of generating new ones") orelse false;
@@ -133,7 +134,7 @@ pub const PydustStep = struct {
                 .root_module = b.createModule(.{
                     .root_source_file = b.path(root),
                     .target = b.resolveTargetQuery(.{}),
-                    .optimize = .Debug,
+                    .optimize = .debug,
                 }),
             });
             testdebug.root_module.addOptions("pyconf", pyconf);
@@ -141,13 +142,13 @@ pub const PydustStep = struct {
                 .root_source_file = b.path(self.pydust_source_file),
                 .imports = &.{.{ .name = "pyconf", .module = pyconf.createModule() }},
             });
-            testdebug_module.addIncludePath(b.path(self.python_include_dir));
+            testdebug_module.addImport("ffi", self.addFfi(testdebug.root_module.resolved_target.?, .debug, false, hexversion));
             testdebug.root_module.addImport("pydust", testdebug_module);
-            testdebug.linkLibC();
-            testdebug.linkSystemLibrary(libpython);
-            testdebug.addLibraryPath(b.path(self.python_library_dir));
+            testdebug.root_module.link_libc = true;
+            testdebug.root_module.linkSystemLibrary(libpython, .{});
+            testdebug.root_module.addLibraryPath(b.path(self.python_library_dir));
             // Needed to support miniconda statically linking libpython on macos
-            testdebug.addRPath(b.path(self.python_library_dir));
+            testdebug.root_module.addRPath(b.path(self.python_library_dir));
 
             const debugBin = b.addInstallBinFile(testdebug.getEmittedBin(), "debug.bin");
             b.getInstallStep().dependOn(&debugBin.step);
@@ -184,9 +185,9 @@ pub const PydustStep = struct {
             .root_source_file = b.path(self.pydust_source_file),
             .imports = &.{.{ .name = "pyconf", .module = pyconf.createModule() }},
         });
-        lib_module.addIncludePath(b.path(self.python_include_dir));
+        lib_module.addImport("ffi", self.addFfi(lib.root_module.resolved_target.?, options.optimize, options.limited_api, self.hexversion));
         lib.root_module.addImport("pydust", lib_module);
-        lib.linkLibC();
+        lib.root_module.link_libc = true;
         lib.linker_allow_shlib_undefined = true;
 
         // Install the shared library within the source tree
@@ -199,7 +200,7 @@ pub const PydustStep = struct {
         b.getInstallStep().dependOn(&install.step);
 
         // Invoke stub generator on the emitted binary
-        const workingDir = std.fs.cwd().realpathAlloc(self.allocator, ".") catch @panic("OOM");
+        const workingDir = std.process.currentPathAlloc(b.graph.io, self.allocator) catch @panic("OOM");
         const genArgs: []const []const u8 = if (self.check_stubs)
             &.{ self.python_exe, "-m", "pydust.generate_stubs", options.name, workingDir, "--check" }
         else
@@ -222,13 +223,13 @@ pub const PydustStep = struct {
             .root_source_file = b.path(self.pydust_source_file),
             .imports = &.{.{ .name = "pyconf", .module = pyconf.createModule() }},
         });
-        libtest_module.addIncludePath(b.path(self.python_include_dir));
+        libtest_module.addImport("ffi", self.addFfi(libtest.root_module.resolved_target.?, options.optimize, options.limited_api, self.hexversion));
         libtest.root_module.addImport("pydust", libtest_module);
-        libtest.linkLibC();
-        libtest.linkSystemLibrary(self.libpython);
-        libtest.addLibraryPath(b.path(self.python_library_dir));
+        libtest.root_module.link_libc = true;
+        libtest.root_module.linkSystemLibrary(self.libpython, .{});
+        libtest.root_module.addLibraryPath(b.path(self.python_library_dir));
         // Needed to support miniconda statically linking libpython on macos
-        libtest.addRPath(b.path(self.python_library_dir));
+        libtest.root_module.addRPath(b.path(self.python_library_dir));
 
         // Install the test binary
         const install_libtest = b.addInstallBinFile(
@@ -279,6 +280,20 @@ pub const PydustStep = struct {
         return destPath;
     }
 
+    fn addFfi(self: *PydustStep, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, limited_api: bool, hexversion: []const u8) *std.Build.Module {
+        const b = self.owner;
+        const header = b.fmt("{s}ffi.h", .{self.pydust_source_file[0 .. self.pydust_source_file.len - "pydust.zig".len]});
+        const tc = b.addTranslateC(.{
+            .root_source_file = b.path(header),
+            .target = target,
+            .optimize = optimize,
+        });
+        tc.addIncludePath(b.path(self.python_include_dir));
+        if (limited_api) tc.defineCMacro("Py_LIMITED_API", hexversion);
+        tc.defineCMacro("PY_SSIZE_T_CLEAN", null);
+        return tc.createModule();
+    }
+
     fn pythonOutput(self: *PydustStep, code: []const u8) ![]const u8 {
         return getPythonOutput(self.allocator, self.python_exe, code);
     }
@@ -310,7 +325,7 @@ fn getPythonOutput(allocator: std.mem.Allocator, python_exe: []const u8, code: [
         .allocator = allocator,
         .argv = &.{ python_exe, "-c", code },
     });
-    if (result.term.Exited != 0) {
+    if (!result.term.success()) {
         std.debug.print("Failed to execute {s}:\n{s}\n", .{ code, result.stderr });
         std.process.exit(1);
     }
@@ -320,7 +335,7 @@ fn getPythonOutput(allocator: std.mem.Allocator, python_exe: []const u8, code: [
 
 fn getStdOutput(allocator: std.mem.Allocator, argv: []const []const u8) ![]const u8 {
     const result = try runProcess(.{ .allocator = allocator, .argv = argv });
-    if (result.term.Exited != 0) {
+    if (!result.term.success()) {
         std.debug.print("Failed to execute {any}:\n{s}\n", .{ argv, result.stderr });
         std.process.exit(1);
     }
@@ -328,4 +343,8 @@ fn getStdOutput(allocator: std.mem.Allocator, argv: []const []const u8) ![]const
     return result.stdout;
 }
 
-const runProcess = if (builtin.zig_version.minor >= 12) std.process.Child.run else std.process.Child.exec;
+var build_io: std.Io = undefined;
+
+fn runProcess(options: struct { allocator: std.mem.Allocator, argv: []const []const u8 }) !std.process.RunResult {
+    return std.process.run(options.allocator, build_io, .{ .argv = options.argv });
+}

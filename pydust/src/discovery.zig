@@ -36,11 +36,11 @@ fn countDefinitions(comptime definition: type) usize {
     comptime var count = 0;
     switch (@typeInfo(definition)) {
         .@"struct" => |info| {
-            inline for (info.fields) |f| {
-                count += countDefinitions(f.type);
+            inline for (info.field_types) |FT| {
+                count += countDefinitions(FT);
             }
-            inline for (info.decls) |d| {
-                const field = @field(definition, d.name);
+            inline for (info.decl_names) |d| {
+                const field = @field(definition, d);
                 count += switch (@TypeOf(field)) {
                     Definition => 1 + countDefinitions(field.definition),
                     type => countDefinitions(field),
@@ -63,16 +63,16 @@ fn getIdentifiers(
     switch (@typeInfo(definition)) {
         .@"struct" => |info| {
             // Iterate over the fields of the struct
-            for (info.fields) |f| {
-                for (getIdentifiers(f.type, qualifiedName ++ .{f.name}, definition)) |identifier| {
+            for (info.field_names, info.field_types) |f_name, f_type| {
+                for (getIdentifiers(f_type, qualifiedName ++ .{f_name}, definition)) |identifier| {
                     // Append the sub-definition to the list.
                     identifiers[count] = identifier;
                     count += 1;
                 }
             }
-            for (info.decls) |d| {
-                const field = @field(definition, d.name);
-                const name = qualifiedName ++ .{d.name};
+            for (info.decl_names) |d| {
+                const field = @field(definition, d);
+                const name = qualifiedName ++ .{d};
                 // Handle the field based on its type
                 for (switch (@TypeOf(field)) {
                     Definition => [_]Identifier{.{
@@ -110,8 +110,8 @@ pub const State = struct {
         deftype: DefinitionType,
     ) usize {
         var cnt = 0;
-        for (std.meta.fields(definition)) |field| {
-            if (hasType(root, field.type, deftype)) {
+        for (@typeInfo(definition).@"struct".field_types) |field_type| {
+            if (hasType(root, field_type, deftype)) {
                 cnt += 1;
             }
         }

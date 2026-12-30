@@ -19,9 +19,9 @@ pub fn build(b: *std.Build) void {
 
     const python_exe = b.option([]const u8, "python-exe", "Python executable to use") orelse "python";
 
-    const pythonInc = getPythonIncludePath(python_exe, b.allocator) catch @panic("Missing python");
-    const pythonLib = getPythonLibraryPath(python_exe, b.allocator) catch @panic("Missing python");
-    const pythonVer = getPythonLDVersion(python_exe, b.allocator) catch @panic("Missing python");
+    const pythonInc = getPythonIncludePath(b, python_exe) catch @panic("Missing python");
+    const pythonLib = getPythonLibraryPath(b, python_exe) catch @panic("Missing python");
+    const pythonVer = getPythonLDVersion(b, python_exe) catch @panic("Missing python");
     const pythonLibName = std.fmt.allocPrint(b.allocator, "python{s}", .{pythonVer}) catch @panic("Missing python");
 
     const test_step = b.step("test", "Run library tests");
@@ -37,7 +37,7 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
         }),
     });
-    pydust_lib.root_module.addIncludePath(.{ .cwd_relative = pythonInc });
+    pydust_lib.root_module.addImport("ffi", addFfi(b, target, optimize, pythonInc));
     const pydust_lib_mod = b.createModule(.{ .root_source_file = b.path("./pyconf.dummy.zig") });
     pydust_lib.root_module.addImport("pyconf", pydust_lib_mod);
 
@@ -56,11 +56,11 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
         }),
     });
-    main_tests.linkLibC();
-    main_tests.addLibraryPath(.{ .cwd_relative = pythonLib });
-    main_tests.linkSystemLibrary(pythonLibName);
-    main_tests.addRPath(.{ .cwd_relative = pythonLib });
-    main_tests.root_module.addIncludePath(.{ .cwd_relative = pythonInc });
+    main_tests.root_module.link_libc = true;
+    main_tests.root_module.addLibraryPath(.{ .cwd_relative = pythonLib });
+    main_tests.root_module.linkSystemLibrary(pythonLibName, .{});
+    main_tests.root_module.addRPath(.{ .cwd_relative = pythonLib });
+    main_tests.root_module.addImport("ffi", addFfi(b, target, optimize, pythonInc));
     const main_tests_mod = b.createModule(.{ .root_source_file = b.path("./pyconf.dummy.zig") });
     main_tests.root_module.addImport("pyconf", main_tests_mod);
 
@@ -77,12 +77,12 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
         }),
     });
-    example_lib.linkLibC();
-    example_lib.addLibraryPath(.{ .cwd_relative = pythonLib });
-    example_lib.linkSystemLibrary(pythonLibName);
-    example_lib.addRPath(.{ .cwd_relative = pythonLib });
+    example_lib.root_module.link_libc = true;
+    example_lib.root_module.addLibraryPath(.{ .cwd_relative = pythonLib });
+    example_lib.root_module.linkSystemLibrary(pythonLibName, .{});
+    example_lib.root_module.addRPath(.{ .cwd_relative = pythonLib });
     const example_lib_mod = b.createModule(.{ .root_source_file = b.path("pydust/src/pydust.zig") });
-    example_lib_mod.addIncludePath(.{ .cwd_relative = pythonInc });
+    example_lib_mod.addImport("ffi", addFfi(b, target, optimize, pythonInc));
     example_lib.root_module.addImport("pydust", example_lib_mod);
     example_lib.root_module.addImport(
         "pyconf",
@@ -100,33 +100,38 @@ pub fn build(b: *std.Build) void {
 }
 
 fn getPythonIncludePath(
+    b: *std.Build,
     python_exe: []const u8,
-    allocator: std.mem.Allocator,
 ) ![]const u8 {
-    const includeResult = try runProcess(.{
-        .allocator = allocator,
-        .argv = &.{ python_exe, "-c", "import sysconfig; print(sysconfig.get_path('include'), end='')" },
-    });
-    defer allocator.free(includeResult.stderr);
+    const includeResult = try runProcess(b, &.{ python_exe, "-c", "import sysconfig; print(sysconfig.get_path('include'), end='')" });
+    defer b.allocator.free(includeResult.stderr);
     return includeResult.stdout;
 }
 
-fn getPythonLibraryPath(python_exe: []const u8, allocator: std.mem.Allocator) ![]const u8 {
-    const includeResult = try runProcess(.{
-        .allocator = allocator,
-        .argv = &.{ python_exe, "-c", "import sysconfig; print(sysconfig.get_config_var('LIBDIR'), end='')" },
-    });
-    defer allocator.free(includeResult.stderr);
+fn getPythonLibraryPath(b: *std.Build, python_exe: []const u8) ![]const u8 {
+    const includeResult = try runProcess(b, &.{ python_exe, "-c", "import sysconfig; print(sysconfig.get_config_var('LIBDIR'), end='')" });
+    defer b.allocator.free(includeResult.stderr);
     return includeResult.stdout;
 }
 
-fn getPythonLDVersion(python_exe: []const u8, allocator: std.mem.Allocator) ![]const u8 {
-    const includeResult = try runProcess(.{
-        .allocator = allocator,
-        .argv = &.{ python_exe, "-c", "import sysconfig; print(sysconfig.get_config_var('LDVERSION'), end='')" },
-    });
-    defer allocator.free(includeResult.stderr);
+fn getPythonLDVersion(b: *std.Build, python_exe: []const u8) ![]const u8 {
+    const includeResult = try runProcess(b, &.{ python_exe, "-c", "import sysconfig; print(sysconfig.get_config_var('LDVERSION'), end='')" });
+    defer b.allocator.free(includeResult.stderr);
     return includeResult.stdout;
 }
 
-const runProcess = if (builtin.zig_version.minor >= 12) std.process.Child.run else std.process.Child.exec;
+fn runProcess(b: *std.Build, argv: []const []const u8) !std.process.RunResult {
+    return std.process.run(b.allocator, b.graph.io, .{ .argv = argv });
+}
+
+fn addFfi(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, python_inc: []const u8) *std.Build.Module {
+    const tc = b.addTranslateC(.{
+        .root_source_file = b.path("pydust/src/ffi.h"),
+        .target = target,
+        .optimize = optimize,
+    });
+    tc.addIncludePath(.{ .cwd_relative = python_inc });
+    tc.defineCMacro("Py_LIMITED_API", "0x030D0000");
+    tc.defineCMacro("PY_SSIZE_T_CLEAN", null);
+    return tc.createModule();
+}

@@ -87,14 +87,13 @@ pub fn Type(comptime root: type, comptime name: [:0]const u8, comptime definitio
 /// Discover the base classes of the pytype definition.
 /// We look for any struct field that is itself a Pydust class.
 fn Bases(comptime root: type, comptime definition: type) type {
-    const typeInfo = @typeInfo(definition).@"struct";
     return struct {
         const bases: []const type = blk: {
             var bases_: []const type = &.{};
-            for (typeInfo.fields) |field| {
-                if (State.findDefinition(root, field.type)) |def| {
+            for (@typeInfo(definition).@"struct".field_types) |FieldType| {
+                if (State.findDefinition(root, FieldType)) |def| {
                     if (def.type == .class) {
-                        bases_ = bases_ ++ .{field.type};
+                        bases_ = bases_ ++ .{FieldType};
                     }
                 }
             }
@@ -481,8 +480,8 @@ fn GC(comptime root: type, comptime definition: type) type {
         const needsGc = classNeedsGc(definition);
 
         fn classNeedsGc(comptime CT: type) bool {
-            inline for (@typeInfo(CT).@"struct".fields) |field| {
-                if (typeNeedsGc(field.type)) {
+            inline for (@typeInfo(CT).@"struct".field_types) |FieldType| {
+                if (typeNeedsGc(FieldType)) {
                     return true;
                 }
             }
@@ -495,7 +494,7 @@ fn GC(comptime root: type, comptime definition: type) type {
                 .@"struct" => blk: {
                     if (State.findDefinition(root, FT)) |def| {
                         break :blk switch (def.type) {
-                            .attribute => typeNeedsGc(@typeInfo(FT).@"struct".fields[0].type),
+                            .attribute => typeNeedsGc(@typeInfo(FT).@"struct".field_types[0]),
                             .property => classNeedsGc(FT),
                             .class, .module => false,
                         };
@@ -515,8 +514,8 @@ fn GC(comptime root: type, comptime definition: type) type {
         }
 
         fn clearFields(class: anytype) void {
-            inline for (@typeInfo(@TypeOf(class)).@"struct".fields) |field| {
-                clear(@field(class, field.name));
+            inline for (@typeInfo(@TypeOf(class)).@"struct".field_names) |field_name| {
+                clear(@field(class, field_name));
             }
         }
 
@@ -536,7 +535,7 @@ fn GC(comptime root: type, comptime definition: type) type {
                 .@"struct" => {
                     if (comptime State.findDefinition(root, fieldType)) |def| {
                         switch (def.type) {
-                            .attribute => clear(@field(obj, @typeInfo(fieldType).@"struct".fields[0].name)),
+                            .attribute => clear(@field(obj, @typeInfo(fieldType).@"struct".field_names[0])),
                             .property => clearFields(obj),
                             .class, .module => {},
                         }
@@ -582,8 +581,8 @@ fn GC(comptime root: type, comptime definition: type) type {
         }
 
         fn traverseFields(class: anytype, visit: VisitProc, arg: *anyopaque) ?c_int {
-            inline for (@typeInfo(@TypeOf(class)).@"struct".fields) |field| {
-                if (traverse(@field(class, field.name), visit, arg)) |ret| {
+            inline for (@typeInfo(@TypeOf(class)).@"struct".field_names) |field_name| {
+                if (traverse(@field(class, field_name), visit, arg)) |ret| {
                     return ret;
                 }
             }
@@ -609,7 +608,7 @@ fn GC(comptime root: type, comptime definition: type) type {
                 },
                 .@"struct" => if (comptime State.findDefinition(root, fieldType)) |def| {
                     switch (def.type) {
-                        .attribute => if (traverse(@field(obj, @typeInfo(@TypeOf(obj)).@"struct".fields[0].name), visit, arg)) |ret| {
+                        .attribute => if (traverse(@field(obj, @typeInfo(@TypeOf(obj)).@"struct".field_names[0]), visit, arg)) |ret| {
                             return ret;
                         },
                         .property => if (traverseFields(obj, visit, arg)) |ret| {
@@ -658,19 +657,19 @@ fn Members(comptime root: type, comptime definition: type) type {
         const memberdefs: [count + 1]ffi.PyMemberDef = blk: {
             var defs: [count + 1]ffi.PyMemberDef = undefined;
             var idx = 0;
-            for (@typeInfo(definition).@"struct".fields) |field| {
-                if (!State.hasType(root, field.type, .attribute)) {
+            for (@typeInfo(definition).@"struct".field_names, @typeInfo(definition).@"struct".field_types) |field_name, FieldType| {
+                if (!State.hasType(root, FieldType, .attribute)) {
                     continue;
                 }
 
                 // We compute the offset of the attribute within the type, and then the value field within the attribute.
                 // Although the value within the attribute should always be 0 since it's the only field.
-                const offset = @offsetOf(PyTypeStruct(definition), "state") + @offsetOf(definition, field.name) + @offsetOf(field.type, "value");
+                const offset = @offsetOf(PyTypeStruct(definition), "state") + @offsetOf(definition, field_name) + @offsetOf(FieldType, "value");
 
-                const T = @typeInfo(field.type).@"struct".fields[0].type;
+                const T = @typeInfo(FieldType).@"struct".field_types[0];
 
                 defs[idx] = ffi.PyMemberDef{
-                    .name = field.name ++ "",
+                    .name = field_name ++ "",
                     .type = getMemberType(T),
                     .offset = @intCast(offset),
                     .flags = if (ffi.PY_VERSION_HEX < 0x030C0000) ffi.READONLY else ffi.Py_READONLY,
@@ -729,31 +728,31 @@ fn Properties(comptime root: type, comptime definition: type) type {
         const getsetdefs: [count + 1]ffi.PyGetSetDef = blk: {
             var props: [count + 1]ffi.PyGetSetDef = undefined;
             var idx = 0;
-            for (@typeInfo(definition).@"struct".fields) |field| {
-                if (State.hasType(root, field.type, .property)) {
+            for (@typeInfo(definition).@"struct".field_names, @typeInfo(definition).@"struct".field_types) |field_name, FieldType| {
+                if (State.hasType(root, FieldType, .property)) {
                     var prop: ffi.PyGetSetDef = .{
-                        .name = field.name ++ "",
+                        .name = field_name ++ "",
                         .get = null,
                         .set = null,
                         .doc = null,
                         .closure = null,
                     };
 
-                    if (@hasDecl(field.type, "get")) {
+                    if (@hasDecl(FieldType, "get")) {
                         const Closure = struct {
                             pub fn get(pyself: [*c]ffi.PyObject, closure: ?*anyopaque) callconv(.c) ?*ffi.PyObject {
                                 _ = closure;
 
                                 const self: *const PyTypeStruct(definition) = @ptrCast(pyself);
 
-                                const SelfParam = @typeInfo(@TypeOf(field.type.get)).@"fn".params[0].type.?;
+                                const SelfParam = @typeInfo(@TypeOf(FieldType.get)).@"fn".param_types[0].?;
                                 const propself = switch (SelfParam) {
                                     *const definition => &self.state,
-                                    *const field.type => @constCast(&@field(self.state, field.name)),
-                                    else => @compileError("Unsupported self parameter " ++ @typeName(SelfParam) ++ ". Expected " ++ @typeName(*const definition) ++ " or " ++ @typeName(*const field.type)),
+                                    *const FieldType => @constCast(&@field(self.state, field_name)),
+                                    else => @compileError("Unsupported self parameter " ++ @typeName(SelfParam) ++ ". Expected " ++ @typeName(*const definition) ++ " or " ++ @typeName(*const FieldType)),
                                 };
 
-                                const result = tramp.coerceError(root, field.type.get(propself)) catch return null;
+                                const result = tramp.coerceError(root, FieldType.get(propself)) catch return null;
                                 const resultObj = py.createOwned(root, result) catch return null;
                                 return resultObj.py;
                             }
@@ -761,17 +760,17 @@ fn Properties(comptime root: type, comptime definition: type) type {
                         prop.get = &Closure.get;
                     }
 
-                    if (@hasDecl(field.type, "set")) {
+                    if (@hasDecl(FieldType, "set")) {
                         const Closure = struct {
                             pub fn set(pyself: [*c]ffi.PyObject, pyvalue: [*c]ffi.PyObject, closure: ?*anyopaque) callconv(.c) c_int {
                                 _ = closure;
                                 const self: *PyTypeStruct(definition) = @ptrCast(pyself);
-                                const propself = &@field(self.state, field.name);
+                                const propself = &@field(self.state, field_name);
 
-                                const ValueArg = @typeInfo(@TypeOf(field.type.set)).@"fn".params[1].type.?;
+                                const ValueArg = @typeInfo(@TypeOf(FieldType.set)).@"fn".param_types[1].?;
                                 const value = tramp.Trampoline(root, ValueArg).unwrap(.{ .py = pyvalue }) catch return -1;
 
-                                tramp.coerceError(root, field.type.set(propself, value)) catch return -1;
+                                tramp.coerceError(root, FieldType.set(propself, value)) catch return -1;
                                 return 0;
                             }
                         };
@@ -801,11 +800,11 @@ fn BinaryOperator(
             const func = @field(definition, op);
             const typeInfo = @typeInfo(@TypeOf(func)).@"fn";
 
-            if (typeInfo.params.len != 2) @compileError(op ++ " must take exactly two parameters");
+            if (typeInfo.param_types.len != 2) @compileError(op ++ " must take exactly two parameters");
 
             // TODO(ngates): do we want to trampoline the self argument?
             const self: *PyTypeStruct(definition) = @ptrCast(pyself);
-            const other = tramp.Trampoline(root, typeInfo.params[1].type.?).unwrap(.{ .py = pyother }) catch return null;
+            const other = tramp.Trampoline(root, typeInfo.param_types[1].?).unwrap(.{ .py = pyother }) catch return null;
 
             const result = tramp.coerceError(root, func(&self.state, other)) catch return null;
             return (py.createOwned(root, result) catch return null).py;
@@ -823,7 +822,7 @@ fn UnaryOperator(
             const func = @field(definition, op);
             const typeInfo = @typeInfo(@TypeOf(func)).@"fn";
 
-            if (typeInfo.params.len != 1) @compileError(op ++ " must take exactly one parameter");
+            if (typeInfo.param_types.len != 1) @compileError(op ++ " must take exactly one parameter");
 
             // TODO(ngates): do we want to trampoline the self argument?
             const self: *PyTypeStruct(definition) = @ptrCast(pyself);
@@ -845,8 +844,8 @@ fn EqualsOperator(
             const func = @field(definition, op);
             const typeInfo = @typeInfo(@TypeOf(func)).@"fn";
 
-            if (typeInfo.params.len != 2) @compileError(op ++ " must take exactly two parameters");
-            const Other = typeInfo.params[1].type.?;
+            if (typeInfo.param_types.len != 2) @compileError(op ++ " must take exactly two parameters");
+            const Other = typeInfo.param_types[1].?;
 
             // If Other arg type is the same as Self, and Other is not a subclass of Self,
             // then we can short-cut and return not-equal.
@@ -901,11 +900,11 @@ fn RichCompare(comptime root: type, comptime definition: type) type {
             const func = definition.__richcompare__;
             const typeInfo = @typeInfo(@TypeOf(func)).@"fn";
 
-            if (typeInfo.params.len != 3) @compileError("__richcompare__ must take exactly three parameters: Self, Other, CompareOp");
+            if (typeInfo.param_types.len != 3) @compileError("__richcompare__ must take exactly three parameters: Self, Other, CompareOp");
 
-            const Self = typeInfo.params[0].type.?;
-            const Other = typeInfo.params[1].type.?;
-            const CompareOpArg = typeInfo.params[2].type.?;
+            const Self = typeInfo.param_types[0].?;
+            const Other = typeInfo.param_types[1].?;
+            const CompareOpArg = typeInfo.param_types[2].?;
             if (CompareOpArg != py.CompareOp) @compileError("Third parameter of __richcompare__ must be a py.CompareOp");
 
             const self = py.unchecked(root, Self, .{ .py = pyself });
