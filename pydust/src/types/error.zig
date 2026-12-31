@@ -15,7 +15,6 @@ const std = @import("std");
 const ffi = @import("../ffi.zig").ffi;
 const py = @import("../pydust.zig");
 const PyError = @import("../errors.zig").PyError;
-const State = @import("../discovery.zig").State;
 
 pub fn ArithmeticError(comptime root: type) type {
     return PyExc(root, "ArithmeticError");
@@ -228,8 +227,6 @@ pub fn ZeroDivisionError(comptime root: type) type {
 /// Struct providing comptime logic for raising Python exceptions.
 fn PyExc(comptime root: type, comptime name: [:0]const u8) type {
     return struct {
-        const Self = @This();
-
         pub fn raise(message: [:0]const u8) PyError {
             ffi.PyErr_SetString(asPyObject().py, message.ptr);
             try augmentTraceback();
@@ -260,15 +257,22 @@ fn PyExc(comptime root: type, comptime name: [:0]const u8) type {
                 var pvalue: ?*ffi.PyObject = undefined;
                 var ptraceback: ?*ffi.PyObject = undefined;
                 ffi.PyErr_Fetch(&ptype, &pvalue, &ptraceback);
+                errdefer ffi.PyErr_Restore(ptype, pvalue, ptraceback);
 
                 // Capture at most 32 stack frames above us.
                 var addresses: [32]usize = undefined;
                 const st = std.debug.captureCurrentStackTrace(.{ .first_address = @returnAddress() }, &addresses);
 
-                const debugInfo = std.debug.getSelfDebugInfo() catch return;
+                const debugInfo = std.debug.getSelfDebugInfo() catch {
+                    ffi.PyErr_Restore(ptype, pvalue, ptraceback);
+                    return;
+                };
 
                 // Skip the first frame (this function) and the last frame (the trampoline entrypoint)
+                var arena = std.heap.ArenaAllocator.init(py.allocator);
+                defer arena.deinit();
                 for (st.return_addresses) |return_address| {
+                    _ = arena.reset(.retain_capacity);
                     // std.debug.writeStackTrace subtracts 1 from the address - not sure why, but it gives accurate frames.
                     if (return_address == 0) {
                         continue; // Skip empty addresses
@@ -276,8 +280,6 @@ fn PyExc(comptime root: type, comptime name: [:0]const u8) type {
                     const address = return_address - 1;
 
                     // If we can't find info for the stack frame, then we skip this frame..
-                    var arena = std.heap.ArenaAllocator.init(py.allocator);
-                    defer arena.deinit();
                     var symbols: std.ArrayList(std.debug.Symbol) = .empty;
                     debugInfo.getSymbols(std.Options.debug_io, arena.allocator(), arena.allocator(), address, false, &symbols) catch continue;
                     if (symbols.items.len == 0) continue;
@@ -327,11 +329,13 @@ fn PyExc(comptime root: type, comptime name: [:0]const u8) type {
 
                     // Extract the traceback frame by calling into Python (Pytraceback isn't part of the Stable API)
                     const pytb = py.PyObject{ .py = qtraceback.? };
-                    const frame = (try pytb.get("tb_frame")).py;
+                    defer pytb.decref();
+                    const frame = try pytb.get("tb_frame");
+                    defer frame.decref();
 
                     // Restore the original exception, augment it with the new frame, then fetch the new exception.
                     ffi.PyErr_Restore(ptype, pvalue, ptraceback);
-                    _ = ffi.PyTraceBack_Here(@alignCast(@ptrCast(frame)));
+                    _ = ffi.PyTraceBack_Here(@ptrCast(@alignCast(frame.py)));
                     ffi.PyErr_Fetch(&ptype, &pvalue, &ptraceback);
                 }
 

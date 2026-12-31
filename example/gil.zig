@@ -17,13 +17,13 @@ const root = @This();
 
 // --8<-- [start:gil]
 pub fn sleep(args: struct { millis: u64 }) void {
-    std.Io.sleep(std.Options.debug_io, .fromMilliseconds(@intCast(args.millis)), .awake) catch {};
+    std.Io.sleep(std.Io.Threaded.global_single_threaded.io(), .fromMilliseconds(@intCast(args.millis)), .awake) catch {};
 }
 
 pub fn sleep_release(args: struct { millis: u64 }) void {
     const nogil = py.nogil();
     defer nogil.acquire();
-    std.Io.sleep(std.Options.debug_io, .fromMilliseconds(@intCast(args.millis)), .awake) catch {};
+    std.Io.sleep(std.Io.Threaded.global_single_threaded.io(), .fromMilliseconds(@intCast(args.millis)), .awake) catch {};
 }
 // --8<-- [end:gil]
 
