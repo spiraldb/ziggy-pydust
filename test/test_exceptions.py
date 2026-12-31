@@ -24,12 +24,7 @@ def test_exceptions(pytestconfig):
 
     if pytestconfig.getoption("zig_optimize") == "Debug":
         traceback = exc.value.__traceback__
-        while (
-            traceback is not None
-            and not traceback.tb_frame.f_code.co_filename.endswith(
-                "example/exceptions.zig"
-            )
-        ):
+        while traceback is not None and not traceback.tb_frame.f_code.co_filename.endswith("example/exceptions.zig"):
             traceback = traceback.tb_next
         assert traceback is not None
 
