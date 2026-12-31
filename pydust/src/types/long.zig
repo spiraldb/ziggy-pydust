@@ -75,4 +75,5 @@ test "PyLong" {
         PyError.PyRaised,
         neg_pl.as(c_ulong),
     );
+    ffi.PyErr_Clear();
 }
