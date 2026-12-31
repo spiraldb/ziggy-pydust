@@ -32,7 +32,7 @@ pub const PyMemoryView = extern struct {
         const sliceType = Slice(@TypeOf(slice));
         const sliceTpInfo = @typeInfo(sliceType);
 
-        const flag = if (sliceTpInfo == .pointer and sliceTpInfo.pointer.is_const) Flags.PyBUF_READ else Flags.PyBUF_WRITE;
+        const flag = if (sliceTpInfo == .pointer and sliceTpInfo.pointer.attrs.@"const") Flags.PyBUF_READ else Flags.PyBUF_WRITE;
         return .{ .obj = .{
             .py = py.ffi.PyMemoryView_FromMemory(@constCast(slice.ptr), @intCast(slice.len), flag) orelse return py.PyError.PyRaised,
         } };
@@ -47,17 +47,15 @@ pub const PyMemoryView = extern struct {
     fn Slice(comptime T: type) type {
         switch (@typeInfo(T)) {
             .pointer => |ptr_info| {
-                var new_ptr_info = ptr_info;
-                switch (ptr_info.size) {
-                    .slice => {},
+                const child = switch (ptr_info.size) {
+                    .slice => ptr_info.child,
                     .one => switch (@typeInfo(ptr_info.child)) {
-                        .array => |info| new_ptr_info.child = info.child,
+                        .array => |info| info.child,
                         else => @compileError("invalid type given to PyMemoryview"),
                     },
                     else => @compileError("invalid type given to PyMemoryview"),
-                }
-                new_ptr_info.size = .slice;
-                return @Type(.{ .pointer = new_ptr_info });
+                };
+                return if (ptr_info.attrs.@"const") []const child else []child;
             },
             else => @compileError("invalid type given to PyMemoryview"),
         }

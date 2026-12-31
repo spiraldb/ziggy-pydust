@@ -17,10 +17,16 @@ import pytest
 from example import exceptions
 
 
-def test_exceptions():
+def test_exceptions(pytestconfig):
     with pytest.raises(ValueError) as exc:
         exceptions.raise_value_error("hello!")
     assert str(exc.value) == "hello!"
+
+    if pytestconfig.getoption("zig_optimize") == "Debug":
+        traceback = exc.value.__traceback__
+        while traceback is not None and not traceback.tb_frame.f_code.co_filename.endswith("example/exceptions.zig"):
+            traceback = traceback.tb_next
+        assert traceback is not None
 
 
 def test_custom_error():

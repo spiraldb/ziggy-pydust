@@ -30,9 +30,9 @@ pub fn PyDict(comptime root: type) type {
             const s = @typeInfo(@TypeOf(value)).@"struct";
 
             const dict = try new();
-            inline for (s.fields) |field| {
+            inline for (s.field_names) |name| {
                 // Recursively create the field values
-                try dict.setOwnedItem(field.name, try py.create(root, @field(value, field.name)));
+                try dict.setOwnedItem(name, try py.create(root, @field(value, name)));
             }
             return dict;
         }
@@ -42,14 +42,14 @@ pub fn PyDict(comptime root: type) type {
         pub fn as(self: Self, comptime T: type) !T {
             const s = @typeInfo(T).@"struct";
             var result: T = undefined;
-            inline for (s.fields) |field| {
-                const value = try self.getItem(field.type, field.name ++ "");
+            inline for (s.field_names, s.field_types, s.field_attrs) |name, FT, attrs| {
+                const value = try self.getItem(FT, name ++ "");
                 if (value) |val| {
-                    @field(result, field.name) = val;
-                } else if (field.defaultValue()) |default| {
-                    @field(result, field.name) = default;
+                    @field(result, name) = val;
+                } else if (attrs.defaultValue(FT)) |default| {
+                    @field(result, name) = default;
                 } else {
-                    return py.TypeError(root).raise("dict missing field " ++ field.name ++ ": " ++ @typeName(field.type));
+                    return py.TypeError(root).raise("dict missing field " ++ name ++ ": " ++ @typeName(FT));
                 }
             }
             return result;

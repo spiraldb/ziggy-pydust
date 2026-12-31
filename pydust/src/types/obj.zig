@@ -101,14 +101,14 @@ pub const PyObject = extern struct {
         const attrStr = try py.PyString.create(attr);
         defer attrStr.obj.decref();
 
-        if (ffi.PyObject_DelAttr(self.py, attrStr.obj.py) < 0) {
+        if (ffi.PyObject_SetAttr(self.py, attrStr.obj.py, null) < 0) {
             return PyError.PyRaised;
         }
         return self;
     }
 
     pub fn repr(self: Self) !Self {
-        return .{ .py = ffi.PyObject_Repr(@ptrCast(self)) orelse return PyError.PyRaised };
+        return .{ .py = ffi.PyObject_Repr(self.py) orelse return PyError.PyRaised };
     }
 };
 

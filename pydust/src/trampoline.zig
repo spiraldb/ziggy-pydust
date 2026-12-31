@@ -45,8 +45,8 @@ pub fn Trampoline(comptime root: type, comptime T: type) type {
                     if (obj) |object| Trampoline(root, o.child).decref_objectlike(object);
                 },
                 .@"struct" => |s| {
-                    inline for (s.fields) |f| {
-                        Trampoline(root, f.type).decref_objectlike(@field(obj, f.name));
+                    inline for (s.field_names, s.field_types) |f_name, f_type| {
+                        Trampoline(root, f_type).decref_objectlike(@field(obj, f_name));
                     }
                 },
                 // Explicit compile-error for other "container" types just to force us to handle them in the future.
@@ -160,7 +160,7 @@ pub fn Trampoline(comptime root: type, comptime T: type) type {
                 .int => return (try py.PyLong.create(obj)).obj,
                 .pointer => |p| {
                     // We make the assumption that []const u8 is converted to a PyUnicode.
-                    if (p.child == u8 and p.size == .slice and p.is_const) {
+                    if (p.child == u8 and p.size == .slice and p.attrs.@"const") {
                         return (try py.PyString.create(obj)).obj;
                     }
 
@@ -245,7 +245,7 @@ pub fn Trampoline(comptime root: type, comptime T: type) type {
                     }
 
                     // We make the assumption that []const u8 is converted from a PyString
-                    if (p.child == u8 and p.size == .slice and p.is_const) {
+                    if (p.child == u8 and p.size == .slice and p.attrs.@"const") {
                         return (try py.PyString.from.checked(root, obj)).asSlice();
                     }
 
@@ -312,12 +312,12 @@ pub fn Trampoline(comptime root: type, comptime T: type) type {
                     py.allocator.free(self.allPosArgs);
                 }
 
-                inline for (@typeInfo(T).@"struct".fields) |field| {
-                    if (field.type == py.Args()) {
-                        py.allocator.free(@field(self.argsStruct, field.name));
+                inline for (@typeInfo(T).@"struct".field_names, @typeInfo(T).@"struct".field_types) |field_name, field_type| {
+                    if (field_type == py.Args()) {
+                        py.allocator.free(@field(self.argsStruct, field_name));
                     }
-                    if (field.type == py.Kwargs()) {
-                        var kwargs: py.Kwargs() = @field(self.argsStruct, field.name);
+                    if (field_type == py.Kwargs()) {
+                        var kwargs: py.Kwargs() = @field(self.argsStruct, field_name);
                         kwargs.deinit();
                     }
                 }

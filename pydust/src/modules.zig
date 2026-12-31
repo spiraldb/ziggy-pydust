@@ -115,7 +115,7 @@ fn Slots(comptime root: type, comptime definition: type) type {
 
         inline fn mod_exec_internal(module: py.PyModule(root)) !void {
             // First, initialize the module state using an __init__ function
-            if (@typeInfo(definition).@"struct".fields.len > 0) {
+            if (@typeInfo(definition).@"struct".field_names.len > 0) {
                 if (!@hasDecl(definition, "__init__")) {
                     @compileError("Non-empty module must define `fn __init__(*Self) !void` method to initialize its state: " ++ @typeName(definition));
                 }
@@ -171,12 +171,11 @@ fn Slots(comptime root: type, comptime definition: type) type {
 }
 
 fn Submodules(comptime root: type, comptime definition: type) type {
-    const typeInfo = @typeInfo(definition).@"struct";
     return struct {
         const submodules: []const type = blk: {
             var mods: []const type = &.{};
-            for (typeInfo.decls) |decl| {
-                if (State.findDefinition(root, @field(definition, decl.name))) |def| {
+            for (@typeInfo(definition).@"struct".decl_names) |decl| {
+                if (State.findDefinition(root, @field(definition, decl))) |def| {
                     if (def.type == .module) {
                         mods = mods ++ .{def.definition};
                     }

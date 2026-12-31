@@ -30,14 +30,14 @@ pub fn PyTuple(comptime root: type) type {
         /// Construct a PyTuple from the given Zig tuple.
         pub fn create(values: anytype) !Self {
             const s = @typeInfo(@TypeOf(values)).@"struct";
-            if (!s.is_tuple and s.fields.len > 0) {
+            if (!s.is_tuple and s.field_names.len > 0) {
                 @compileError("Expected a struct tuple " ++ @typeName(@TypeOf(values)));
             }
 
-            const tuple = try new(s.fields.len);
-            inline for (s.fields, 0..) |field, i| {
+            const tuple = try new(s.field_names.len);
+            inline for (s.field_names, 0..) |name, i| {
                 // Recursively unwrap the field value
-                try tuple.setOwnedItem(@intCast(i), try py.create(root, @field(values, field.name)));
+                try tuple.setOwnedItem(@intCast(i), try py.create(root, @field(values, name)));
             }
             return tuple;
         }
@@ -46,14 +46,14 @@ pub fn PyTuple(comptime root: type) type {
         pub fn as(self: Self, comptime T: type) !T {
             const s = @typeInfo(T).@"struct";
             const result: T = undefined;
-            for (s.fields, 0..) |field, i| {
-                const value = try self.getItem(field.type, i);
+            for (s.field_names, s.field_types, s.field_attrs, 0..) |name, FT, attrs, i| {
+                const value = try self.getItem(FT, i);
                 if (value) |val| {
-                    @field(result, field.name) = val;
-                } else if (field.defaultValue()) |default| {
-                    @field(result, field.name) = default;
+                    @field(result, name) = val;
+                } else if (attrs.defaultValue(FT)) |default| {
+                    @field(result, name) = default;
                 } else {
-                    return py.TypeError(root).raise("tuple missing field " ++ field.name ++ ": " ++ @typeName(field.type));
+                    return py.TypeError(root).raise("tuple missing field " ++ name ++ ": " ++ @typeName(FT));
                 }
             }
             return result;

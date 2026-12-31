@@ -70,11 +70,11 @@ pub fn PyModule(comptime root: type) type {
         /// Create and insantiate a PyModule object from a Python code string.
         pub fn fromCode(code: []const u8, filename: []const u8, module_name: []const u8) !Self {
             // Ensure null-termination of all strings
-            const codeZ = try py.allocator.dupeZ(u8, code);
+            const codeZ = try py.allocator.dupeSentinel(u8, code, 0);
             defer py.allocator.free(codeZ);
-            const filenameZ = try py.allocator.dupeZ(u8, filename);
+            const filenameZ = try py.allocator.dupeSentinel(u8, filename, 0);
             defer py.allocator.free(filenameZ);
-            const module_nameZ = try py.allocator.dupeZ(u8, module_name);
+            const module_nameZ = try py.allocator.dupeSentinel(u8, module_name, 0);
             defer py.allocator.free(module_nameZ);
 
             const pycode = ffi.Py_CompileString(codeZ.ptr, filenameZ.ptr, ffi.Py_file_input) orelse return PyError.PyRaised;

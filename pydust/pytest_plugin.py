@@ -162,13 +162,16 @@ class ZigItem(pytest.Item):
             proc.stdin.flush()
 
             h = TestProtocol.Header.unpack(proc.stdout)
+            if h.tag == TestProtocol.ResponseTag.test_started.value:
+                h = TestProtocol.Header.unpack(proc.stdout)
             assert h.tag == TestProtocol.ResponseTag.test_results.value
 
-            _test_idx, flags = struct.unpack("<II", proc.stdout.read(8))
-            fail = bool(flags & 0x01)
-            skip = bool(flags & 0x02)
-            leak = bool(flags & 0x04)
-            # TODO(ngates): log_error_count: u29 isn't currently passed back but should be
+            # Flags is a packed u64: status: u2, fuzz: bool, log_err_count: u30, leak_count: u31
+            _test_idx, flags = struct.unpack("<IQ", proc.stdout.read(12))
+            status = flags & 0x03
+            fail = status == 1
+            skip = status == 2
+            leak = (flags >> 33) != 0
 
             with open(stderr.name) as f:
                 self.add_report_section("call", "stderr", f.read())
@@ -241,6 +244,8 @@ class TestProtocol:
         test_metadata = 3
         # Body is a TestResults
         test_results = 4
+        # No body. The next requested test is starting.
+        test_started = 5
 
     class Header(BaseModel):
         tag: int
